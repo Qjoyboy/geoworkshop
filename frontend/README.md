@@ -1,36 +1,133 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# GeoWorkShop — фронтенд на React (Vite + React Router)
 
-## Getting Started
+Переезд с Jinja2-шаблонов на React ради живой интерактивности: мгновенные
+фильтры каталога без перезагрузки, корзина как реактивное состояние,
+переключение фото товара по клику — без единого запроса на сервер там,
+где это не нужно.
 
-First, run the development server:
+## Быстрый старт
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+npm install
+npm run dev        # http://localhost:5173, hot reload
+npm run build       # собирает статику в dist/
+npm run preview     # локально проверить собранный dist/
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Node нужен версии 18+. `npm run dev` проксирует все запросы `/api/*` на
+`http://127.0.0.1:8000` (см. `vite.config.js`) — поменяй порт, если твой
+FastAPI слушает другой.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Как это отдать в продакшен вместе с FastAPI
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+Собираешь `npm run build` → получаешь папку `dist/` со статикой (HTML,
+JS, CSS одним бандлом). Дальше — как обычный SPA под FastAPI:
 
-## Learn More
+```python
+from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse
 
-To learn more about Next.js, take a look at the following resources:
+app.mount("/assets", StaticFiles(directory="dist/assets"), name="assets")
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+@app.get("/{full_path:path}")
+def spa(full_path: str):
+    return FileResponse("dist/index.html")
+```
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+Роут-заглушка в конце нужна, чтобы прямые переходы на `/catalog`,
+`/product/omp-533-3` и т.д. (не через клик в приложении, а по прямой
+ссылке или F5) тоже отдавали `index.html` — дальше роутинг подхватывает
+React Router на клиенте. Просто убедись, что твои `/api/...` роуты
+объявлены раньше этой заглушки.
 
-## Deploy on Vercel
+## API — единственный контракт между фронтом и бэкендом
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+Всё общение с бэкендом сосредоточено в `src/api/products.js`. Пока
+эндпоинтов нет или они недоступны, фронтенд молча откатывается на
+демо-данные из `src/data/demoProducts.js` — сайт остаётся кликабельным
+на любом этапе разработки бэкенда, ничего не «падает» с белым экраном.
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+Ожидаемый контракт:
+
+```
+GET  /api/products          -> Product[]
+GET  /api/products/:id      -> Product | 404
+POST /api/orders            -> { ok: true, id }  (body: см. ниже)
+```
+
+```ts
+Product = {
+  id: string,
+  name: string,
+  type: string,           // "Угловой" | "Поворотный" — используется в фильтрах
+  price: number,           // в рублях, целое число
+  oldPrice: number | null,
+  tripods: number,         // используется в фильтре «Количество штативов»
+  inStock: boolean,
+  desc: string,
+  specs: [string, string][], // [[«Материал», «Сталь»], ...]
+  imageUrl?: string,        // главное фото; если нет — показывается плейсхолдер
+  images?: string[],        // доп. фото для галереи на странице товара (ProductImage);
+                            // если пусто/нет — страница товара остаётся на плейсхолдерах
+}
+```
+
+`POST /api/orders` получает `{ name, phone, deliveryMethod, address,
+comment, items: [{id, name, price, qty}] }` — всё, что ввёл покупатель
+в корзине.
+
+Как только эндпоинты заработают, ничего в компонентах менять не нужно —
+`src/api/products.js` начнёт получать реальные данные вместо демо
+автоматически.
+
+## Структура
+
+```
+src/
+  main.jsx              — точка входа, провайдеры (Router, CartProvider)
+  App.jsx                — таблица роутов
+  index.css              — все стили, дизайн-токены в :root
+  api/products.js        — единственная точка контакта с бэкендом
+  data/demoProducts.js   — демо/фолбэк-данные (6 моделей органайзеров)
+  context/CartContext.jsx — корзина: localStorage + реактивное состояние
+  hooks/useParallax.js    — лёгкий параллакс без зависимостей (см. Home.jsx)
+  components/            — Header, Footer, ProductCard, QtyStepper и т.д.
+  pages/                  — Home, Catalog, Product, Cart, About, Contacts, Delivery
+```
+
+## Что стало интерактивнее по сравнению с версией на шаблонах
+
+- **Каталог** — фильтры (цена, кол-во штативов, тип) и сортировка применяются
+  мгновенно на клиенте, без перезагрузки страницы; состояние фильтров живёт
+  в URL (`?tripods=3&tripods=5&sort=price_asc`), так что ссылку с уже
+  отфильтрованным каталогом можно скопировать и переслать.
+- **Корзина** — реактивное состояние: количество и итоговая сумма
+  пересчитываются на лету, тост при добавлении товара, корзина сохраняется
+  в localStorage между визитами.
+- **Страница товара** — клик по миниатюре мгновенно меняет активное фото,
+  степпер количества и кнопка «в корзину» без перезагрузки.
+- **Корзина/чекаут** — валидация формы на клиенте (обязательные поля,
+  адрес требуется только при выборе доставки), понятная обратная связь
+  об ошибке, если `/api/orders` ещё не готов.
+- **Параллакс на главной** — фото в hero-блоке сдвигается на малую долю
+  скролла (`src/hooks/useParallax.js`, без сторонних библиотек), сдвиг
+  ограничен ±32px, чтобы оставаться тонким эффектом, а не «эффектом ради
+  эффекта». Автоматически отключается при системной настройке
+  «уменьшить анимацию» (`prefers-reduced-motion`) и на экранах уже
+  961px, где hero-copy и hero-media складываются друг под другом
+  (иначе вертикальный сдвиг накладывал бы фото на текст). Хочешь
+  параллакс ещё где-то — оборачивай нужный блок в `useParallax()` так
+  же, как в `Home.jsx`, и не забудь про этот же нюанс со стековыми
+  layout'ами на мобильных.
+
+## Картинки и логотип
+
+Как и в версии на шаблонах — везде плейсхолдер с чёрно-жёлтой штриховкой
+(`ImagePlaceholder`), пока нет реальных фото: просто передай `imageUrl` в
+товар (через API) — компонент сам переключится на `<img>`. Логотип — в
+`src/components/Header.jsx` и `Footer.jsx`, ищи `.logo-mark`.
+
+## Дизайн-токены
+
+Все цвета/шрифты/радиусы — в начале `src/index.css` (`:root`). Правишь в
+одном месте — меняется по всему сайту.
