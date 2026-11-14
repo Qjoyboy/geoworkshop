@@ -11,3 +11,4 @@ sqlparse==0.6.0
 typing_extensions==4.16.0
 django-image-uploader-widget
 Unidecode
+gunicorn==23.0.0
